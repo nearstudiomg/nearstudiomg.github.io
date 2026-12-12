@@ -1,0 +1,56 @@
+name: trailer-trimobe
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/trailer-trimobe.yml']
+permissions:
+  contents: write
+jobs:
+ build:
+  runs-on: ubuntu-latest
+  timeout-minutes: 30
+  steps:
+  - uses: actions/checkout@v4
+  - name: Outils
+    run: sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg && pip install -q gdown
+  - name: Telecharger Drive
+    run: |
+     set +e
+     ID=13BD68pIwlxLZQvK7wzCnbNUGC1qKLncg
+     V(){ ffprobe -v error -select_streams v:0 -show_entries stream=codec_name -of csv=p=0 src.mp4 2>/dev/null | grep -q .; }
+     gdown --fuzzy "https://drive.google.com/file/d/$ID/view" -O src.mp4 >dl.log 2>&1
+     if ! V; then echo "::warning::gdown: $(tail -c 300 dl.log | tr '\n' ' ')"; rm -f src.mp4
+      curl -sSL "https://drive.usercontent.google.com/download?id=$ID&export=download&confirm=t" -o src.mp4; fi
+     if ! V; then echo "::error::Drive pas video. gdown: $(grep -iE 'denied|permission|access|error' dl.log | tail -2 | tr '\n' ' ' | cut -c1-300) | curl: $(head -c 4000 src.mp4 | tr -d '\0' | grep -oiE '<title>[^<]*|access denied|need access|refus[^<]{0,40}' | head -2 | tr '\n' ' ') | $(stat -c%s src.mp4) o"; exit 1; fi
+     echo "::notice::Drive OK $(stat -c%s src.mp4) o $(ffprobe -v error -show_entries format=duration -of csv=p=0 src.mp4)s"
+  - name: Encoder
+    run: |
+     S=src.mp4; O=projets/visualiseur-de-place/trimobe-bande-annonce.mp4
+     P(){ ffprobe -v error -select_streams $1 -show_entries $2 -of csv=p=0 $S; }
+     D=$(ffprobe -v error -show_entries format=duration -of csv=p=0 $S); VC=$(P v:0 stream=codec_name); AC=$(P a:0 stream=codec_name); PF=$(P v:0 stream=pix_fmt); Z=$(stat -c%s $S)
+     if [ "$VC" = h264 ] && [ "$PF" = yuv420p ] && [ "${AC:-aac}" = aac ] && [ $Z -le 20971520 ]; then ffmpeg -y -v error -i $S -c copy -movflags +faststart $O; M=copie
+     else VB=$(python3 -c "print(max(300,min(4000,int(19*8192/$D-128))))"); F="scale=-2:'min(1080,ih)'"
+      ffmpeg -y -v error -i $S -vf "$F" -c:v libx264 -preset slow -b:v ${VB}k -pass 1 -an -f mp4 /dev/null
+      ffmpeg -y -v error -i $S -vf "$F" -c:v libx264 -preset slow -b:v ${VB}k -pass 2 -pix_fmt yuv420p -profile:v high -c:a aac -b:a 128k -ac 2 -movflags +faststart $O; M=${VB}k; fi
+     SZ=$(stat -c%s $O); echo "::notice::MP4 $SZ o, ${D}s, $(ffprobe -v error -select_streams v:0 -show_entries stream=width,height -of csv=p=0 $O), $M (src $Z o $VC/$AC)"
+     rm -f src.mp4 dl.log ffmpeg2pass*; [ $SZ -le 20971520 ] || { echo "::error::MP4 trop gros"; exit 1; }
+  - name: Patch
+    run: |
+     python3 - <<'PY'
+     p='projets/visualiseur-de-place/app.html'
+     s=open(p,encoding='utf-8').read()
+     R=[('<title>Salle 2</title>','<title>Visualiseur de place</title>'),
+      ('I0.stage=e,','I0.stage=e,N0.loop=e==="default"||e==="test",N0.muted=e==="default",'),
+      (r's.media&&(N0.loop=!0,cr({url:s.media,title:"Vid\xE9o de test"},"test"))',
+       r's.media?(N0.loop=!0,cr({url:s.media,title:"Vid\xE9o de test"},"test")):we||cr({url:"trimobe-bande-annonce.mp4",title:"Trimobe \xB7 bande-annonce"},"default")')]
+     for a,b in R:
+      if s.count(a)!=1: raise SystemExit('::error::ancre %r x%d'%(a[:40],s.count(a)))
+      s=s.replace(a,b)
+     open(p,'w',encoding='utf-8',newline='').write(s)
+     PY
+  - name: Push
+    run: |
+     git config user.name neargroup101-creator; git config user.email neargroup101-creator@users.noreply.github.com
+     git add projets/visualiseur-de-place/trimobe-bande-annonce.mp4 projets/visualiseur-de-place/app.html
+     git commit -m "Bande-annonce Trimobe par défaut dans le visualiseur" && git push && echo "::notice::Commit $(git rev-parse --short HEAD)"
